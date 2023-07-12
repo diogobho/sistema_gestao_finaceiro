@@ -1,0 +1,3 @@
+[submodule "curated/curated/fundamentus"]
+	path = curated/curated/fundamentus
+	url = https://github.com/diogobho/fundamentus
