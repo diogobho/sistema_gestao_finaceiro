@@ -1,0 +1,389 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// --- MODELO CORE: MULTI-TENANCY ---
+// Cada empresa de mentoria é um 'Tenant'.
+model Company {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique // URL amigável, ex: aguias.coach/plataforma
+  ownerId   String   // ID do usuário mentor principal (User.id)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relacionamentos
+  users    User[]
+  clients  Client[]
+  programs Program[]
+  webhooks WebhookConfig[]
+  sessions Session[]
+
+  @@map("companies")
+}
+
+// --- MODELO DE USUÁRIOS ---
+// Mentores, Admins da empresa de mentoria.
+model User {
+  id        String     @id @default(cuid())
+  email     String     @unique
+  name      String?
+  password  String     // Hashed
+  role      UserRole   @default(MENTOR)
+  companyId String
+  status    UserStatus @default(PENDING) // Para aprovação do master
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  // Relacionamentos
+  company   Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  sessions  Session[] // Sessões que este mentor conduziu
+  clients   Client[]  // Clientes que este mentor supervisiona
+
+  @@map("users")
+}
+
+enum UserRole {
+  MASTER_ADMIN
+  MENTOR
+}
+
+enum UserStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+// --- MODELO DE CLIENTES (MENTORADOS) ---
+// O coração da jornada de transformação.
+model Client {
+  id              String      @id @default(cuid())
+  email           String      @unique
+  name            String
+  phone           String?
+  company         String?     // Empresa onde trabalha
+  position        String?     // Cargo/Posição
+  cpf             String?     // CPF
+  birthDate       DateTime?   // Data de nascimento
+  address         String?     // Endereço completo
+  city            String?     // Cidade
+  state           String?     // Estado
+  cep             String?     // CEP
+  howMet          String?     // Como conheceu
+  notes           String?     // Observações adicionais
+  companyId       String
+  mentorId        String?     // Mentor principal atribuído (User.id)
+  currentPhase    TrailPhase  @default(ZERO_TO_5K)
+  monthlyRevenue  Float       @default(0) // Faturamento mensal para rastreamento de fase
+  objective       String?     // Objetivo principal na mentoria
+  status          ClientStatus @default(ACTIVE)
+  metadata        Json?       // Metadados adicionais (webhooks, integrações)
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  // Relacionamentos
+  companyRef       Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  mentor          User?            @relation(fields: [mentorId], references: [id])
+  sessions        Session[]
+  financials      FinancialRecord[]
+  courageBadges   CourageBadge[]
+  dailyLogs       DailyLog[]
+  programEnrollments ProgramEnrollment[]
+  notifications   Notification[]
+
+  @@map("clients")
+}
+
+enum ClientStatus {
+  ACTIVE
+  INACTIVE
+  COMPLETED
+  CANCELED
+}
+
+// --- MODELO DE PROGRAMAS DE MENTORIA ---
+// Define os pacotes/programas oferecidos pela empresa.
+model Program {
+  id          String            @id @default(cuid())
+  name        String
+  description String?
+  price       Float
+  durationInMonths Int?
+  companyId   String
+  isActive    Boolean           @default(true)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  // Relacionamentos
+  company     Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  enrollments ProgramEnrollment[]
+
+  @@map("programs")
+}
+
+// --- TABELA PIVÔ: INSCRIÇÃO DE CLIENTES EM PROGRAMAS ---
+model ProgramEnrollment {
+  id         String            @id @default(cuid())
+  clientId   String
+  programId  String
+  startDate  DateTime          @default(now())
+  endDate    DateTime?
+  status     EnrollmentStatus  @default(ACTIVE)
+  createdAt  DateTime          @default(now())
+  updatedAt  DateTime          @updatedAt
+
+  // Relacionamentos
+  client     Client            @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  program    Program           @relation(fields: [programId], references: [id], onDelete: Cascade)
+  payments   Payment[]
+  financialRecords FinancialRecord[]
+
+  @@unique([clientId, programId])
+  @@map("program_enrollments")
+}
+
+enum EnrollmentStatus {
+  ACTIVE
+  COMPLETED
+  CANCELED
+}
+
+// --- MODELO DE SESSÕES DE MENTORIA ---
+model Session {
+  id                String        @id @default(cuid())
+  clientId          String
+  mentorId          String
+  companyId         String
+  type              String        // 'MENTORIA', 'COACHING', 'WORKSHOP'
+  title             String?
+  description       String?       // Descrição da sessão
+  duration          Int           @default(60) // Duração em minutos
+  date              DateTime      // Data e hora da sessão
+  status            SessionStatus @default(SCHEDULED)
+  link              String?       // Link da sessão (Zoom, Teams, etc.)
+  platform          String?       // Plataforma utilizada
+  googleEventId     String?       // ID do evento no Google Calendar
+  googleCalendarLink String?      // Link do evento no Google Calendar
+  notes             String?       // Notas privadas do mentor
+  summary           String?       // Resumo gerado por IA ou pelo mentor para o cliente
+  internalNotes     String?       // Notas internas
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  // Relacionamentos
+  client            Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  mentor            User          @relation(fields: [mentorId], references: [id])
+  company           Company       @relation(fields: [companyId], references: [id])
+  sessionNotes      SessionNote[]
+
+  @@unique([title, date])
+  @@map("sessions")
+}
+
+enum SessionStatus {
+  SCHEDULED
+  COMPLETED
+  CANCELED
+  NO_SHOW
+}
+
+// --- MODELO DE NOTAS DE SESSÃO ---
+model SessionNote {
+  id        String   @id @default(cuid())
+  sessionId String
+  content   String   // Conteúdo da nota
+  type      String   @default("NOTE") // "NOTE", "ACTION_ITEM", "INSIGHT"
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relacionamentos
+  session   Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@map("session_notes")
+}
+
+// --- MODELO FINANCEIRO CENTRAL ---
+// Registra TODAS as movimentações.
+model FinancialRecord {
+  id                 String              @id @default(cuid())
+  description        String
+  amount             Float               // Valor (positivo para receita, negativo para despesa)
+  type               FinancialType       // 'RECEITA' ou 'DESPESA'
+  category           FinancialCategory
+  date               DateTime
+  companyId          String
+  clientId           String?             // Se a receita/despesa estiver ligada a um cliente
+  programEnrollmentId String?            // Se for um pagamento de um programa específico
+  method             String?             // 'PIX', 'CREDIT_CARD', 'BANK_SLIP', 'TRANSFER', 'EDUZZ'
+  status             PaymentStatus       @default(PENDING)
+  externalId         String?             // ID externo (Eduzz, etc.)
+  source             String?             // Fonte da transação ('eduzz', 'manual', etc.)
+  isRecurring        Boolean             @default(false)
+  recurringInterval  RecurringInterval?  // 'MONTHLY', 'YEARLY'
+  installments       Int?                // Número de parcelas
+  currentInstallment Int?                // Parcela atual
+  metadata           Json?               // Metadados adicionais
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+
+  // Relacionamentos
+  client             Client?             @relation(fields: [clientId], references: [id])
+  programEnrollment  ProgramEnrollment?  @relation(fields: [programEnrollmentId], references: [id])
+
+  @@unique([description, date, companyId])
+  @@map("financial_records")
+}
+
+enum FinancialType {
+  RECEITA
+  DESPESA
+}
+
+enum FinancialCategory {
+  MENTORIA           // Receita
+  COACHING           // Receita
+  WORKSHOP           // Receita
+  CONSULTORIA        // Receita
+  VENDA_DIGITAL      // Receita
+  ASSINATURA         // Receita
+  SOFTWARE           // Despesa
+  MARKETING          // Despesa
+  IMPOSTOS           // Despesa
+  ALUGUEL            // Despesa
+  ESCRITORIO         // Despesa
+  OUTROS             // Ambos
+}
+
+enum RecurringInterval {
+  MONTHLY
+  YEARLY
+}
+
+enum PaymentStatus {
+  PENDING
+  CONFIRMED
+  PAID
+  OVERDUE
+  CANCELED
+  RECURRING
+}
+
+// --- MODELO DE PAGAMENTOS (ESPECÍFICO PARA RECEITAS) ---
+// Para maior controle sobre o fluxo de receita.
+model Payment {
+  id                 String            @id @default(cuid())
+  amount             Float
+  method             String            // 'PIX', 'CREDIT_CARD', 'BANK_SLIP', 'TRANSFER', 'EDUZZ'
+  status             PaymentStatus     @default(PENDING)
+  dueDate            DateTime
+  paidAt             DateTime?
+  externalId         String?           // ID externo (Eduzz, etc.)
+  source             String?           // Fonte do pagamento
+  installments       Int?              // Número de parcelas
+  currentInstallment Int?              // Parcela atual
+  metadata           Json?             // Metadados adicionais
+  programEnrollmentId String
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  // Relacionamentos
+  programEnrollment  ProgramEnrollment @relation(fields: [programEnrollmentId], references: [id], onDelete: Cascade)
+
+  @@map("payments")
+}
+
+// --- MODELO DE GAMIFICAÇÃO ---
+model CourageBadge {
+  id          String   @id @default(cuid())
+  clientId    String
+  badgeName   String   // 'Primeiro Voo', 'Alcance 5k', 'Mentalidade de Abundância'
+  badgeIcon   String   // URL ou emoji
+  achievedAt  DateTime @default(now())
+
+  // Relacionamentos
+  client      Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@map("courage_badges")
+}
+
+// --- MODELO DE MENTALIDADE E DIÁRIO DE BORDO ---
+model DailyLog {
+  id          String   @id @default(cuid())
+  clientId    String
+  prompt      String   // Pergunta do dia gerada pela IA
+  answer      String?  // Resposta do cliente
+  mood        Int?     // Escala de 1 a 5
+  createdAt   DateTime @default(now())
+
+  // Relacionamentos
+  client      Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@map("daily_logs")
+}
+
+// --- MODELO DE AUTOMAÇÃO MULTI-TENANTY ---
+model WebhookConfig {
+  id        String   @id @default(cuid())
+  companyId String
+  event     String   // 'new_payment', 'session_completed', 'client_created', 'phase_changed'
+  url       String   // URL do webhook no n8n do usuário
+  isActive  Boolean  @default(true)
+  secret    String?  // Segredo para assinar o payload, aumentando a segurança
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relacionamentos
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@map("webhook_configs")
+}
+
+// --- MODELO DE NOTIFICAÇÕES ---
+model Notification {
+  id        String           @id @default(cuid())
+  clientId  String?          // Cliente destinatário (se aplicável)
+  type      NotificationType // 'EMAIL', 'WHATSAPP', 'SMS', 'PUSH'
+  recipient String           // Email, telefone, etc.
+  subject   String?          // Assunto (para emails)
+  message   String           // Conteúdo da mensagem
+  status    NotificationStatus @default(PENDING)
+  sentAt    DateTime?
+  metadata  Json?            // Metadados adicionais
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+
+  // Relacionamentos
+  client    Client?          @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@map("notifications")
+}
+
+enum NotificationType {
+  EMAIL
+  WHATSAPP
+  SMS
+  PUSH
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+  CANCELED
+}
+
+// --- ENUMS DA TRILHA DO EMPREENDEDOR ---
+enum TrailPhase {
+  ZERO_TO_5K
+  FIVEK_TO_10K
+  TENK_TO_20K
+  TWENTYK_PLUS
+}
